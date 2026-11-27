@@ -1,0 +1,25 @@
+{
+    "manifest-dir": "vcpkg-manifest",
+    "vcpkg": {
+        "repository": "https://github.com/microsoft/vcpkg.git",
+        "ref": "39344dff01c5a5a0134caf2624cdd492f05d30ea",
+        "clone-args": ["--quiet", "--single-branch", "--no-tags"],
+        "fetch-args": ["--quiet", "--no-tags"]
+    },
+    "overlays": [
+        {
+            "path": "vcpkg-overrides"
+        },
+        {
+            "repository": "https://github.com/stdware/vcpkg-overlay.git",
+            "ref": "4155714011740456527f8ec4bfe53a26b46e54c2"
+        }
+    ],
+    "tasks": {
+        "list": [
+            "${VCPKG_EXECUTABLE}",
+            "list",
+            "--x-install-root=${VCPKG_INSTALLED_DIR}"
+        ]
+    }
+}

@@ -1,0 +1,4 @@
+[submodule "src/libs/3rdparty/diffscope-bridge-protocol"]
+	path = src/libs/3rdparty/diffscope-bridge-protocol
+	url = https://github.com/diffscope/diffscope-bridge-protocol.git
+	branch = main

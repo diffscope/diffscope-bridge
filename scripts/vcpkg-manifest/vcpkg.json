@@ -1,0 +1,15 @@
+{
+    "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+    "builtin-baseline": "39344dff01c5a5a0134caf2624cdd492f05d30ea",
+    "dependencies": [
+        "juce",
+        "iceoryx2",
+        "boost-asio"
+    ],
+    "overrides": [
+        {
+            "name": "juce",
+            "version": "7.0.12"
+        }
+    ]
+}
