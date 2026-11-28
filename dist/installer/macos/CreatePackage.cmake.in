@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.22)
+
+set(install_dir "@CMAKE_INSTALL_PREFIX@")
+set(resources_dir "${CMAKE_CURRENT_LIST_DIR}/resources")
+file(MAKE_DIRECTORY "${resources_dir}")
+file(COPY_FILE "${install_dir}/COPYING.txt" "${resources_dir}/COPYING.txt")
+
+foreach(format IN ITEMS AU VST3 LV2)
+    string(TOLOWER "${format}" suffix)
+    set(destination "${format}")
+    if(format STREQUAL "AU")
+        set(destination Components)
+    endif()
+
+    set(component_options)
+    if(NOT format STREQUAL "LV2")
+        set(component_options --component-plist "${CMAKE_CURRENT_LIST_DIR}/${suffix}.plist")
+    endif()
+
+    execute_process(
+        COMMAND /usr/bin/pkgbuild
+            --root "${install_dir}/${format}"
+            --install-location "/Library/Audio/Plug-Ins/${destination}"
+            --identifier "@APPLICATION_ID@.${suffix}"
+            --version "@PROJECT_VERSION@"
+            ${component_options}
+            "${CMAKE_CURRENT_LIST_DIR}/${suffix}.pkg"
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+endforeach()
+
+execute_process(
+    COMMAND /usr/bin/productbuild
+        --distribution "${CMAKE_CURRENT_LIST_DIR}/Distribution.xml"
+        --package-path "${CMAKE_CURRENT_LIST_DIR}"
+        --resources "${resources_dir}"
+        "@APPLICATION_INSTALLER_OUTPUT_DIR@/@APPLICATION_INSTALLER_FILE_BASE@.pkg"
+    COMMAND_ERROR_IS_FATAL ANY
+)

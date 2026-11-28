@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>@APPLICATION_DISPLAY_NAME@</title>
+    <license file="COPYING.txt"/>
+    <options customize="allow" hostArchitectures="@APPLICATION_ARCHITECTURES@"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    @APPLICATION_VOLUME_CHECK@
+    <choices-outline>
+        <line choice="au"/>
+        <line choice="vst3"/>
+        <line choice="lv2"/>
+    </choices-outline>
+    <choice id="au" title="Audio Unit (AU)">
+        <pkg-ref id="@APPLICATION_ID@.au"/>
+    </choice>
+    <choice id="vst3" title="VST3">
+        <pkg-ref id="@APPLICATION_ID@.vst3"/>
+    </choice>
+    <choice id="lv2" title="LV2">
+        <pkg-ref id="@APPLICATION_ID@.lv2"/>
+    </choice>
+    <pkg-ref id="@APPLICATION_ID@.au">au.pkg</pkg-ref>
+    <pkg-ref id="@APPLICATION_ID@.vst3">vst3.pkg</pkg-ref>
+    <pkg-ref id="@APPLICATION_ID@.lv2">lv2.pkg</pkg-ref>
+</installer-gui-script>

@@ -1,0 +1,56 @@
+name: Initialize Build Environment
+description: Install native tools and system libraries for the plugin build.
+
+inputs:
+  use-ccache:
+    description: Install ccache.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Initialize MSVC
+      if: runner.os == 'Windows'
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Install Windows build tools
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: choco install ninja 7zip ccache -y --no-progress
+
+    - name: Install Ubuntu build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential binutils file linux-libc-dev ninja-build pkg-config git curl p7zip-full zip unzip tar xz-utils \
+          autoconf autoconf-archive automake libtool m4 perl python3 xsltproc \
+          libasound2-dev libfreetype6-dev \
+          libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+          libglu1-mesa-dev mesa-common-dev
+
+    - name: Install ccache on Ubuntu
+      if: runner.os == 'Linux' && inputs.use-ccache == 'true'
+      shell: bash
+      run: |
+        version=4.14.2
+        archive="ccache-${version}-linux-x86_64-musl-static.tar.gz"
+        destination="$(mktemp -d "${RUNNER_TEMP}/ccache.XXXXXX")"
+        curl --fail --silent --show-error --location \
+          "https://github.com/ccache/ccache/releases/download/v${version}/${archive}" \
+          --output "${destination}/${archive}"
+        printf '%s  %s\n' d540ba01f160addbd3dd5e18eda9bd34005591b095c09ac8ae9d0a1b655e7ef5 \
+          "${destination}/${archive}" | sha256sum --check
+        tar -xzf "${destination}/${archive}" -C "${destination}"
+        executable="$(find "${destination}" -type f -name ccache -print -quit)"
+        test -x "${executable}"
+        dirname "${executable}" >> "${GITHUB_PATH}"
+
+    - name: Install macOS build tools
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      run: brew install autoconf automake ccache libtool ninja p7zip pkgconf xz

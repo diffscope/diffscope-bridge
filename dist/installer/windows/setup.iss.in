@@ -1,0 +1,75 @@
+#define MyAppName "@APPLICATION_DISPLAY_NAME@"
+#define MyAppInstalledDir "@CMAKE_INSTALL_PREFIX_WIN@"
+
+[Setup]
+AppId=@APPLICATION_ID@
+AppName={#MyAppName}
+AppVersion=@APPLICATION_SEMVER@
+AppPublisher=@APPLICATION_VENDOR_NAME@
+DefaultDirName={autopf}\OpenVPI\{#MyAppName}
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+PrivilegesRequiredOverridesAllowed=dialog
+LicenseFile={#MyAppInstalledDir}\COPYING.txt
+OutputDir=@APPLICATION_INSTALLER_OUTPUT_DIR_WIN@
+OutputBaseFilename=@APPLICATION_INSTALLER_FILE_BASE@
+Compression=lzma2/max
+SolidCompression=yes
+LZMADictionarySize=262144
+LZMAUseSeparateProcess=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+VersionInfoVersion=@PROJECT_VERSION@
+VersionInfoDescription={#MyAppName} Installer
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+@INNOSETUP_SETUP_UNOFFICIAL_LANGUAGES@
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[CustomMessages]
+SelectPlugin=Select at least one plugin format.
+japanese.SelectPlugin=プラグイン形式を少なくとも一つ選択してください。
+#if @INNOSETUP_INCLUDE_UNOFFICIAL_LANGUAGES@
+chinesesimplified.SelectPlugin=请至少选择一种插件格式。
+chinesetraditional.SelectPlugin=請至少選擇一種外掛程式格式。
+#endif
+
+[Types]
+Name: "full"; Description: "{code:FullInstallationMessage}"
+Name: "custom"; Description: "{code:CustomInstallationMessage}"; Flags: iscustom
+
+[Components]
+Name: "vst3"; Description: "VST3"; Types: full
+Name: "lv2"; Description: "LV2"; Types: full
+
+[Files]
+Source: "{#MyAppInstalledDir}\VST3\{#MyAppName}.vst3\*"; DestDir: "{autocf}\VST3\{#MyAppName}.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppInstalledDir}\LV2\{#MyAppName}.lv2\*"; DestDir: "{code:GetLv2Directory}\{#MyAppName}.lv2"; Components: lv2; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Code]
+function FullInstallationMessage(Param: String): String;
+begin
+    Result := SetupMessage(msgFullInstallation);
+end;
+
+function CustomInstallationMessage(Param: String): String;
+begin
+    Result := SetupMessage(msgCustomInstallation);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+    Result := (CurPageID <> wpSelectComponents) or WizardIsComponentSelected('vst3 or lv2');
+    if not Result then
+        SuppressibleMsgBox(CustomMessage('SelectPlugin'), mbError, MB_OK, IDOK);
+end;
+
+function GetLv2Directory(Param: String): String;
+begin
+    if IsAdminInstallMode then
+        Result := ExpandConstant('{commoncf}\LV2')
+    else
+        Result := ExpandConstant('{userappdata}\LV2');
+end;

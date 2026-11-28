@@ -1,0 +1,274 @@
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      build_type:
+        required: true
+        type: string
+      version_identifier:
+        required: false
+        type: string
+        default: ''
+      use_cache:
+        required: false
+        type: boolean
+        default: true
+      use_ccache:
+        required: false
+        type: boolean
+        default: true
+    outputs:
+      semver:
+        value: ${{ jobs.Prepare.outputs.semver }}
+      tag:
+        value: ${{ jobs.Prepare.outputs.tag }}
+      application_name:
+        value: ${{ jobs.Prepare.outputs.application_name }}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  Prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      semver: ${{ steps.prepare.outputs.semver }}
+      tag: ${{ steps.prepare.outputs.tag }}
+      application_name: ${{ steps.prepare.outputs.application_name }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+      - name: Prepare build version
+        id: prepare
+        uses: diffscope/catalogs/actions/nightly@main
+        with:
+          operation: prepare
+          source-sha: ${{ inputs.source_sha }}
+          build-type: ${{ inputs.build_type }}
+          version-identifier: ${{ inputs.version_identifier }}
+
+  Build:
+    needs: Prepare
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            platform: Windows
+            arch: amd64
+            triplet: x64-windows-static-md
+            archive_format: 7z
+          - os: ubuntu-24.04
+            platform: Linux
+            arch: amd64
+            triplet: x64-linux-static
+            archive_format: tar.xz
+          - os: macos-15
+            platform: macOS
+            arch: arm64
+            triplet: arm64-osx-static
+            archive_format: tar.xz
+    runs-on: ${{ matrix.os }}
+    env:
+      INNOSETUP_REF: is-6_5_4
+      VCPKG_DISABLE_METRICS: '1'
+      MACOSX_DEPLOYMENT_TARGET: '13.3'
+      BUILD_DIR: ${{ github.workspace }}/build/build
+      INSTALL_DIR: ${{ github.workspace }}/build/install
+      PLUGIN_DIR: ${{ github.workspace }}/build/build/src/DiffScopeBridge_artefacts/RelWithDebInfo
+      CCACHE_DIRECTORY: ${{ github.workspace }}/build/ccache
+      CCACHE_MAXSIZE: '0'
+      ARTIFACT_PLATFORM: ${{ matrix.platform }}
+      ARTIFACT_ARCH: ${{ matrix.arch }}
+      USE_CCACHE: ${{ inputs.use_cache && inputs.use_ccache }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          submodules: recursive
+
+      - name: Initialize build environment
+        uses: ./.github/actions/initialize-build-environment
+        with:
+          use-ccache: ${{ env.USE_CCACHE }}
+
+      - name: Install vcpkg dependencies
+        id: vcpkg
+        uses: stdware/dev-scripts/actions/vcpkg-workspace@main
+        env:
+          VCPKG_KEEP_ENV_VARS: MACOSX_DEPLOYMENT_TARGET
+        with:
+          triplet: ${{ matrix.triplet }}
+          install-args: --host-triplet=${{ matrix.triplet }}
+          cache: ${{ inputs.use_cache }}
+
+      - name: Restore ccache
+        id: restore_ccache
+        if: inputs.use_cache && inputs.use_ccache
+        uses: diffscope/catalogs/actions/restore-ccache@main
+        with:
+          cache-directory: ${{ env.CCACHE_DIRECTORY }}
+          environment: ${{ matrix.os }}-${{ matrix.arch }}
+
+      - name: Build plugins
+        id: build
+        env:
+          VCPKG_TOOLCHAIN_FILE: ${{ steps.vcpkg.outputs.toolchain-file }}
+          VCPKG_INSTALLED_DIR: ${{ steps.vcpkg.outputs.installed-dir }}
+          VCPKG_TRIPLET: ${{ matrix.triplet }}
+          APPLICATION_NAME: ${{ needs.Prepare.outputs.application_name }}
+          SEMVER: ${{ needs.Prepare.outputs.semver }}
+        run: |
+          $expectedRunnerArch = $env:ARTIFACT_ARCH -eq 'amd64' ? 'X64' : 'ARM64'
+          if ($env:RUNNER_ARCH -ne $expectedRunnerArch) {
+            throw "Unexpected runner architecture: $env:RUNNER_ARCH"
+          }
+          $version = $env:SEMVER -replace '[.\-+]', '_'
+          $archiveBase = "$($env:APPLICATION_NAME)_${version}_$($env:ARTIFACT_PLATFORM)_$($env:ARTIFACT_ARCH)"
+          ./scripts/ci/Build.ps1 -ToolchainFile $env:VCPKG_TOOLCHAIN_FILE -InstalledDir $env:VCPKG_INSTALLED_DIR `
+            -Triplet $env:VCPKG_TRIPLET -BuildDir $env:BUILD_DIR -InstallDir $env:INSTALL_DIR `
+            -Semver $env:SEMVER -InstallerFileBase "${archiveBase}_installer" -CCache:($env:USE_CCACHE -eq 'true')
+          "archive_base=$archiveBase" >> $env:GITHUB_OUTPUT
+
+      - name: Report ccache statistics and save snapshot
+        if: ${{ !cancelled() && steps.restore_ccache.outcome == 'success' }}
+        uses: diffscope/catalogs/actions/save-ccache@main
+        with:
+          cache-directory: ${{ env.CCACHE_DIRECTORY }}
+          cache-key: ${{ steps.restore_ccache.outputs.cache-key }}
+          source-directory: ${{ steps.restore_ccache.outputs.source-directory }}
+          save-snapshot: ${{ steps.build.outcome == 'success' && github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Prepare VST3 symbol collection on Windows
+        if: runner.os == 'Windows'
+        run: |
+          $directory = Join-Path $env:PLUGIN_DIR 'VST3'
+          $binary = Join-Path $directory 'DiffScope Bridge.vst3/Contents/x86_64-win/DiffScope Bridge.vst3'
+          # The Windows symbol collector detects DLLs by filename extension.
+          New-Item -ItemType HardLink -Path (Join-Path $directory 'DiffScope Bridge.dll') -Target $binary | Out-Null
+
+      - name: Collect plugin debug symbols
+        id: collect_symbols
+        uses: diffscope/catalogs/actions/collect-debug-symbols@main
+        with:
+          install-directory: ${{ runner.os == 'Windows' && env.PLUGIN_DIR || env.INSTALL_DIR }}
+          output-directory: ${{ runner.temp }}/DiffScopeBridge-Symbols
+          strip: 'true'
+          ad-hoc-sign: ${{ runner.os == 'macOS' }}
+
+      - name: Pack plugin debug symbols
+        id: pack_symbols
+        uses: diffscope/catalogs/actions/pack-archive@main
+        with:
+          source-directory: ${{ steps.collect_symbols.outputs.directory }}
+          archive-path: ${{ env.BUILD_DIR }}/${{ steps.build.outputs.archive_base }}_debug_symbols.7z
+
+      - name: Upload plugin debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.archive_base }}_debug_symbols.7z
+          path: ${{ steps.pack_symbols.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+      - name: Apply ad hoc signatures to macOS plugin bundles
+        if: runner.os == 'macOS'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          codesign --force --sign - (Join-Path $env:INSTALL_DIR 'VST3/DiffScope Bridge.vst3')
+          codesign --force --sign - (Join-Path $env:INSTALL_DIR 'AU/DiffScope Bridge.component')
+
+      - name: Create Inno Setup installer (Windows)
+        if: runner.os == 'Windows'
+        id: pack_windows_installer
+        env:
+          INSTALLER_FILE_BASE: ${{ steps.build.outputs.archive_base }}_installer
+        run: |
+          $path = ./scripts/ci/Pack.ps1 -BuildDir $env:BUILD_DIR -InstallerFileBase $env:INSTALLER_FILE_BASE `
+            -InnoSetupCommit $env:INNOSETUP_REF
+          "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Upload installer (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.archive_base }}_installer.exe
+          path: ${{ steps.pack_windows_installer.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+      - name: Create package installer (macOS)
+        if: runner.os == 'macOS'
+        run: cmake -P (Join-Path $env:BUILD_DIR 'dist/installer/macos/CreatePackage.cmake')
+
+      - name: Upload installer (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.archive_base }}_installer.pkg
+          path: ${{ env.BUILD_DIR }}/dist/${{ steps.build.outputs.archive_base }}_installer.pkg
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+      - name: Pack VST3
+        id: vst3
+        uses: diffscope/catalogs/actions/pack-archive@main
+        with:
+          source-directory: ${{ env.INSTALL_DIR }}/VST3/DiffScope Bridge.vst3
+          archive-path: ${{ env.BUILD_DIR }}/${{ steps.build.outputs.archive_base }}_vst3.${{ matrix.archive_format }}
+
+      - name: Upload VST3 archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.archive_base }}_vst3.${{ matrix.archive_format }}
+          path: ${{ steps.vst3.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+      - name: Pack LV2
+        id: lv2
+        uses: diffscope/catalogs/actions/pack-archive@main
+        with:
+          source-directory: ${{ env.INSTALL_DIR }}/LV2/DiffScope Bridge.lv2
+          archive-path: ${{ env.BUILD_DIR }}/${{ steps.build.outputs.archive_base }}_lv2.${{ matrix.archive_format }}
+
+      - name: Upload LV2 archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.archive_base }}_lv2.${{ matrix.archive_format }}
+          path: ${{ steps.lv2.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+      - name: Pack AU
+        id: au
+        if: runner.os == 'macOS'
+        uses: diffscope/catalogs/actions/pack-archive@main
+        with:
+          source-directory: ${{ env.INSTALL_DIR }}/AU/DiffScope Bridge.component
+          archive-path: ${{ env.BUILD_DIR }}/${{ steps.build.outputs.archive_base }}_au.${{ matrix.archive_format }}
+
+      - name: Upload AU archive
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.archive_base }}_au.${{ matrix.archive_format }}
+          path: ${{ steps.au.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0

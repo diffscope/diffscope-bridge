@@ -1,0 +1,20 @@
+{
+    "repository": "diffscope/diffscope-bridge",
+    "attemptKind": "diffscope-bridge-nightly-build",
+    "versionFile": "CMakeLists.txt",
+    "versionFormat": "cmake",
+    "artifacts": [
+        { "suffix": "_Windows_amd64_installer.exe", "platform": "windows", "arch": "amd64", "format": "exe", "variant": "installer" },
+        { "suffix": "_Windows_amd64_vst3.7z", "platform": "windows", "arch": "amd64", "format": "7z", "variant": "vst3" },
+        { "suffix": "_Windows_amd64_lv2.7z", "platform": "windows", "arch": "amd64", "format": "7z", "variant": "lv2" },
+        { "suffix": "_Windows_amd64_debug_symbols.7z", "platform": "windows", "arch": "amd64", "format": "7z", "variant": "debug_symbols" },
+        { "suffix": "_Linux_amd64_vst3.tar.xz", "platform": "linux", "arch": "amd64", "format": "tar.xz", "variant": "vst3" },
+        { "suffix": "_Linux_amd64_lv2.tar.xz", "platform": "linux", "arch": "amd64", "format": "tar.xz", "variant": "lv2" },
+        { "suffix": "_Linux_amd64_debug_symbols.7z", "platform": "linux", "arch": "amd64", "format": "7z", "variant": "debug_symbols" },
+        { "suffix": "_macOS_arm64_installer.pkg", "platform": "macos", "arch": "arm64", "format": "pkg", "variant": "installer" },
+        { "suffix": "_macOS_arm64_vst3.tar.xz", "platform": "macos", "arch": "arm64", "format": "tar.xz", "variant": "vst3" },
+        { "suffix": "_macOS_arm64_lv2.tar.xz", "platform": "macos", "arch": "arm64", "format": "tar.xz", "variant": "lv2" },
+        { "suffix": "_macOS_arm64_au.tar.xz", "platform": "macos", "arch": "arm64", "format": "tar.xz", "variant": "au" },
+        { "suffix": "_macOS_arm64_debug_symbols.7z", "platform": "macos", "arch": "arm64", "format": "7z", "variant": "debug_symbols" }
+    ]
+}
