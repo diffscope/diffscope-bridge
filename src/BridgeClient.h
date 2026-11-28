@@ -168,7 +168,7 @@ namespace DiffScopeBridge {
         mutable std::mutex m_statusMutex;
         Status m_status;
         std::shared_ptr<const Bytes> m_cachedState;
-        std::jthread m_thread;
+        std::thread m_thread;
     };
 
 }

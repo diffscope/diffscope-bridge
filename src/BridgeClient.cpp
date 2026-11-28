@@ -6,6 +6,7 @@
 #include <future>
 #include <limits>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -83,7 +84,7 @@ namespace DiffScopeBridge {
         const juce::Uuid id;
         std::copy_n(id.getRawData(), m_instanceId.size(), m_instanceId.begin());
         boost::asio::post(m_io, [this] { tick(); });
-        m_thread = std::jthread([this] { m_io.run(); });
+        m_thread = std::thread([this] { m_io.run(); });
     }
 
     BridgeClient::~BridgeClient() {
