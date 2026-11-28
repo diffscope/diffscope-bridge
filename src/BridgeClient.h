@@ -29,17 +29,47 @@ namespace DiffScopeBridge {
 
         enum class ConnectionState { Connecting, Connected, Disconnected, Incompatible };
 
+        struct DiagnosticError {
+            ControlErrorCode code = ControlErrorCode::None;
+            juce::String detail;
+        };
+
+        struct AudioFormat {
+            double sampleRate{};
+            std::uint32_t maxFrames{};
+        };
+
+        struct ProjectOperation {
+            ControlOpcode opcode;
+            std::optional<ProjectAction> action{};
+        };
+
+        struct ProjectResult {
+            enum class Outcome { Succeeded, Failed, Canceled, CachedState, NoState };
+
+            ProjectOperation operation;
+            Outcome outcome;
+            DiagnosticError error;
+        };
+
         struct Status {
             ConnectionState connection = ConnectionState::Connecting;
             ProjectLoadState project = ProjectLoadState::Ready;
             AudioPortState audio = AudioPortState::Unconfigured;
             BridgeStateKind storage = BridgeStateKind::HostState;
-            ControlErrorCode error = ControlErrorCode::None;
+            DiagnosticError audioError;
+            DiagnosticError serverAudioError;
+            std::optional<AudioFormat> audioFormat;
+            std::optional<ProjectOperation> pendingProjectOperation;
+            std::optional<ProjectResult> lastProjectOperation;
             juce::String externalPath;
-            juce::String detail;
+            HostTransportState host = HostTransportState::Unknown;
             std::uint64_t projectActionRevision{};
             bool windowVisible{};
-            bool projectActionPending{};
+            bool audioRequested{};
+            bool hostAcknowledged{};
+            bool hasPosition{};
+            bool wantsOffline{};
         };
 
         BridgeClient();
@@ -65,6 +95,7 @@ namespace DiffScopeBridge {
         struct Reply {
             ControlErrorCode error = ControlErrorCode::None;
             Bytes body;
+            juce::String detail;
         };
         struct Format {
             double rate{};
@@ -84,7 +115,9 @@ namespace DiffScopeBridge {
         void send(ControlOpcode opcode, ByteView body = {}, ReplyHandler callback = {});
         void reconcile();
         bool receiveStatus(ByteView body);
-        void setError(ControlErrorCode error, const juce::String &detail = {});
+        void setAudioError(DiagnosticError error);
+        void recordProjectResult(ProjectResult result, bool completesPending = false);
+        static ProjectResult projectResult(ProjectOperation operation, ControlErrorCode error, juce::String detail = {});
         void saveCachedState(const std::shared_ptr<const Bytes> &state);
         std::shared_ptr<const Bytes> cachedState() const;
         bool installAudioPort(ByteView body, const Format &format);

@@ -23,22 +23,26 @@ namespace DiffScopeBridge {
 
         void paint(juce::Graphics &g) override;
         void resized() override;
-        void visibilityChanged() override;
-        void parentHierarchyChanged() override;
 
     private:
+        class VisibilityWatcher : public juce::ComponentMovementWatcher {
+        public:
+            explicit VisibilityWatcher(PluginEditor &editor);
+
+        private:
+            void componentMovedOrResized(bool, bool) override {}
+            void componentPeerChanged() override;
+            void componentVisibilityChanged() override;
+
+            PluginEditor &m_editor;
+        };
+
         void timerCallback() override;
         void updateEditorVisibility();
         void setDiagnosticsOpen(bool open);
 
         PluginProcessor &m_processor;
-        juce::Label m_connection;
-        juce::Label m_project;
-        juce::Label m_audio;
-        juce::Label m_window;
-        juce::Label m_path;
-        juce::Label m_error;
-        juce::Label m_storage;
+        juce::TextEditor m_diagnosticsText;
         BridgeButton m_reveal{"Show DiffScope Window", BridgeButton::Style::Accent};
         BridgeButton m_linkFile{"Link External File...", BridgeButton::Style::Normal, EditorIcon::Link};
         BridgeButton m_importToHost{"Import into Host...", BridgeButton::Style::Normal, EditorIcon::ArrowEnter};
@@ -57,6 +61,7 @@ namespace DiffScopeBridge {
         std::uint64_t m_observedProjectActionRevision{};
         bool m_showing{};
         bool m_diagnosticsOpen{};
+        VisibilityWatcher m_visibilityWatcher;
     };
 
 }

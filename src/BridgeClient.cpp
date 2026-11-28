@@ -177,8 +177,22 @@ namespace DiffScopeBridge {
                     disconnect(connection);
                     return;
                 }
-                if (reply.body[offsetof(AttachReplyV1, resumed)] == 0)
+                if (reply.body[offsetof(AttachReplyV1, resumed)] == 0) {
                     m_appliedRestoreIntent = restoreIntent;
+                    if (restoreIntent != 0 && restoreIntent == m_restoreIntent) {
+                        const auto body = ByteView(reply.body).subspan(attachReplyPrefixBytes);
+                        auto error = ControlErrorCode::None;
+                        juce::String detail;
+                        if (readField<ProjectLoadState>(body, offsetof(StatusEventV1, projectState)) == ProjectLoadState::LoadFailed) {
+                            error = readField<ControlErrorCode>(body, offsetof(StatusEventV1, lastError));
+                            if (error == ControlErrorCode::None)
+                                error = ControlErrorCode::LoadFailed;
+                            const auto pathSize = readField<std::uint16_t>(body, offsetof(StatusEventV1, externalPathBytes));
+                            detail = utf8(body.subspan(statusPrefixBytes + pathSize));
+                        }
+                        recordProjectResult(projectResult({ControlOpcode::RestoreState}, error, std::move(detail)), true);
+                    }
+                }
                 connection->attached = true;
                 connection->nextPing = Clock::now() + heartbeatInterval;
                 {
@@ -202,7 +216,7 @@ namespace DiffScopeBridge {
         const auto pending = std::exchange(connection->pending, {});
         for (const auto &[id, request] : pending) {
             if (request.callback)
-                request.callback({ControlErrorCode::Cancelled, {}});
+                request.callback({ControlErrorCode::InvalidState, {}, "The connection to DiffScope was lost."});
         }
         m_stateLimit = maximumStateBytes;
         m_sentHost = HostTransportState::Unknown;
@@ -217,7 +231,9 @@ namespace DiffScopeBridge {
                 m_status.connection = ConnectionState::Disconnected;
             m_status.windowVisible = false;
             m_status.audio = AudioPortState::Unconfigured;
-            m_status.projectActionPending = false;
+            m_status.audioError = {};
+            m_status.serverAudioError = {};
+            m_status.pendingProjectOperation.reset();
         }
         if (m_stopping)
             m_io.stop();
@@ -294,23 +310,17 @@ namespace DiffScopeBridge {
         Reply reply;
         if (flags & errorFlag) {
             const auto &body = connection->body;
-            if (body.size() < errorPrefixBytes || body.size() != errorPrefixBytes + readField<std::uint16_t>(body, offsetof(ControlErrorReplyV1, detailBytes))) {
+            if (body.size() < errorPrefixBytes ||
+                body.size() != errorPrefixBytes + readField<std::uint16_t>(body, offsetof(ControlErrorReplyV1, detailBytes)) ||
+                readField<ControlErrorCode>(body, offsetof(ControlErrorReplyV1, code)) == ControlErrorCode::None) {
                 if (request.mapped().callback)
-                    request.mapped().callback({ControlErrorCode::Cancelled, {}});
+                    request.mapped().callback({ControlErrorCode::InvalidState, {}, "DiffScope returned an invalid reply."});
                 disconnect(connection);
                 return;
             }
             reply.error = readField<ControlErrorCode>(body, offsetof(ControlErrorReplyV1, code));
-            if (reply.error == ControlErrorCode::None) {
-                if (request.mapped().callback)
-                    request.mapped().callback({ControlErrorCode::Cancelled, {}});
-                disconnect(connection);
-                return;
-            }
-            setError(reply.error, utf8(ByteView(body).subspan(errorPrefixBytes)));
+            reply.detail = utf8(ByteView(body).subspan(errorPrefixBytes));
         } else {
-            if (request.mapped().opcode != ControlOpcode::Ping)
-                setError(ControlErrorCode::None);
             reply.body = std::move(connection->body);
         }
         if (request.mapped().callback)
@@ -404,6 +414,7 @@ namespace DiffScopeBridge {
         boost::asio::post(m_io, [this] {
             m_requestedFormat = {};
             m_nextAudioConfigure = {};
+            setAudioError({});
             if (m_connection && m_connection->attached && !m_stopping)
                 reconcile();
         });
@@ -485,10 +496,13 @@ namespace DiffScopeBridge {
 
     void BridgeClient::projectAction(ProjectAction action) {
         boost::asio::post(m_io, [this, action] {
-            if (!m_connection || !m_connection->attached || m_stopping)
+            const ProjectOperation operation{ControlOpcode::ProjectAction, action};
+            if (!m_connection || !m_connection->attached || m_stopping) {
+                recordProjectResult(projectResult(operation, ControlErrorCode::InvalidState, "DiffScope is disconnected."));
                 return;
+            }
             if (m_persistencePending || m_appliedRestoreIntent != m_restoreIntent) {
-                setError(ControlErrorCode::Busy);
+                recordProjectResult(projectResult(operation, ControlErrorCode::Busy));
                 return;
             }
 
@@ -496,16 +510,18 @@ namespace DiffScopeBridge {
             m_persistencePending = true;
             {
                 const std::lock_guard lock(m_statusMutex);
-                m_status.projectActionPending = true;
+                m_status.pendingProjectOperation = operation;
             }
             Bytes body(sizeof(ProjectActionRequestV1));
             writeField(body, offsetof(ProjectActionRequestV1, action), action);
-            send(ControlOpcode::ProjectAction, body, [this, restoreIntent](Reply reply) {
+            send(ControlOpcode::ProjectAction, body, [this, operation, restoreIntent](Reply reply) {
                 m_persistencePending = false;
                 const std::lock_guard lock(m_statusMutex);
-                m_status.projectActionPending = false;
-                if (reply.error == ControlErrorCode::None && restoreIntent == m_restoreIntent) {
-                    if (validStatePacket(reply.body, m_stateLimit)) {
+                m_status.pendingProjectOperation.reset();
+                if (reply.error == ControlErrorCode::None) {
+                    if (restoreIntent != m_restoreIntent) {
+                        reply.error = ControlErrorCode::Cancelled;
+                    } else if (validStatePacket(reply.body, m_stateLimit)) {
                         m_status.storage = readField<BridgeStateKind>(reply.body, offsetof(BridgeStatePacketV1, kind));
                         m_status.externalPath = m_status.storage == BridgeStateKind::ExternalFile
                             ? utf8(ByteView(reply.body).subspan(BridgeStatePacketHeaderBytesV1))
@@ -513,21 +529,27 @@ namespace DiffScopeBridge {
                         m_cachedState = std::make_shared<const Bytes>(std::move(reply.body));
                         ++m_status.projectActionRevision;
                     } else {
-                        m_status.error = ControlErrorCode::InvalidState;
-                        m_status.detail.clear();
+                        reply.error = ControlErrorCode::InvalidState;
+                        reply.detail = "DiffScope returned invalid project state.";
                     }
                 }
+                m_status.lastProjectOperation = projectResult(operation, reply.error, std::move(reply.detail));
             });
         });
     }
 
     void BridgeClient::getState(juce::MemoryBlock &destination) {
-        auto promise = std::make_shared<std::promise<std::shared_ptr<const Bytes>>>();
+        struct SaveResult {
+            std::shared_ptr<const Bytes> state;
+            bool refreshed{};
+            DiagnosticError error;
+        };
+        auto promise = std::make_shared<std::promise<SaveResult>>();
         auto result = promise->get_future();
         boost::asio::post(m_io, [this, promise] {
             if (!m_connection || !m_connection->attached || m_persistencePending ||
                 m_appliedRestoreIntent != m_restoreIntent || m_stopping) {
-                promise->set_value(cachedState());
+                promise->set_value({cachedState()});
                 return;
             }
 
@@ -535,25 +557,37 @@ namespace DiffScopeBridge {
             const auto restoreIntent = m_restoreIntent;
             send(ControlOpcode::SaveState, {}, [this, promise, restoreIntent](Reply reply) {
                 m_persistencePending = false;
-                if (reply.error == ControlErrorCode::None && restoreIntent == m_restoreIntent &&
-                    validStatePacket(reply.body, m_stateLimit))
-                    saveCachedState(std::make_shared<const Bytes>(std::move(reply.body)));
-                promise->set_value(cachedState());
+                if (reply.error == ControlErrorCode::None && restoreIntent == m_restoreIntent) {
+                    if (validStatePacket(reply.body, m_stateLimit)) {
+                        auto state = std::make_shared<const Bytes>(std::move(reply.body));
+                        saveCachedState(state);
+                        promise->set_value({std::move(state), true});
+                        return;
+                    }
+                    reply.error = ControlErrorCode::InvalidState;
+                    reply.detail = "DiffScope returned invalid project state.";
+                }
+                promise->set_value({cachedState(), false, {reply.error, std::move(reply.detail)}});
             });
         });
 
-        const auto packet = result.wait_for(connectionLease) == std::future_status::ready ? result.get() : cachedState();
-        if (packet)
-            destination.replaceAll(packet->data(), packet->size());
+        const auto saved = result.wait_for(connectionLease) == std::future_status::ready
+            ? result.get() : SaveResult{cachedState(), false, {ControlErrorCode::None, "The request to DiffScope timed out."}};
+        if (saved.state)
+            destination.replaceAll(saved.state->data(), saved.state->size());
         else
             destination.reset();
+        const auto outcome = saved.refreshed ? ProjectResult::Outcome::Succeeded
+            : saved.state ? ProjectResult::Outcome::CachedState : ProjectResult::Outcome::NoState;
+        recordProjectResult({{ControlOpcode::SaveState}, outcome, saved.error});
     }
 
     void BridgeClient::setState(const void *data, int size) {
         if (size == 0)
             return;
         if (!data || size < 0 || !validStatePacket({static_cast<const std::uint8_t *>(data), static_cast<std::size_t>(size)})) {
-            setError(ControlErrorCode::InvalidState);
+            recordProjectResult(projectResult({ControlOpcode::RestoreState}, ControlErrorCode::InvalidState,
+                                             "The DAW supplied invalid project state."));
             return;
         }
         const auto first = static_cast<const std::uint8_t *>(data);
@@ -569,7 +603,13 @@ namespace DiffScopeBridge {
 
     BridgeClient::Status BridgeClient::status() const {
         const std::lock_guard lock(m_statusMutex);
-        return m_status;
+        auto status = m_status;
+        status.audioRequested = m_audioRequested.load();
+        status.host = m_host.load();
+        status.hasPosition = m_hasPosition.load();
+        status.hostAcknowledged = m_acknowledgedHost.load() == status.host;
+        status.wantsOffline = m_wantsOffline.load();
+        return status;
     }
 
     std::uint32_t BridgeClient::missedDeadlines() const {
@@ -580,10 +620,22 @@ namespace DiffScopeBridge {
         return m_audioTransferErrors.load(std::memory_order_relaxed);
     }
 
-    void BridgeClient::setError(ControlErrorCode error, const juce::String &detail) {
+    void BridgeClient::setAudioError(DiagnosticError error) {
         const std::lock_guard lock(m_statusMutex);
-        m_status.error = error;
-        m_status.detail = detail;
+        m_status.audioError = std::move(error);
+    }
+
+    void BridgeClient::recordProjectResult(ProjectResult result, bool completesPending) {
+        const std::lock_guard lock(m_statusMutex);
+        if (completesPending)
+            m_status.pendingProjectOperation.reset();
+        m_status.lastProjectOperation = std::move(result);
+    }
+
+    BridgeClient::ProjectResult BridgeClient::projectResult(ProjectOperation operation, ControlErrorCode error, juce::String detail) {
+        const auto outcome = error == ControlErrorCode::None ? ProjectResult::Outcome::Succeeded
+            : error == ControlErrorCode::Cancelled ? ProjectResult::Outcome::Canceled : ProjectResult::Outcome::Failed;
+        return {operation, outcome, {error, std::move(detail)}};
     }
 
     void BridgeClient::saveCachedState(const std::shared_ptr<const Bytes> &state) {
@@ -619,10 +671,10 @@ namespace DiffScopeBridge {
             m_status.windowVisible = visible != 0;
             m_status.externalPath = utf8(body.subspan(statusPrefixBytes, pathSize));
             const auto error = readField<ControlErrorCode>(body, offsetof(StatusEventV1, lastError));
-            if (error != ControlErrorCode::None) {
-                m_status.error = error;
-                m_status.detail = utf8(body.subspan(statusPrefixBytes + pathSize, detailSize));
-            }
+            const bool audioError = error == ControlErrorCode::AudioUnavailable || error == ControlErrorCode::Incompatible;
+            m_status.serverAudioError = audioError
+                ? DiagnosticError{error, utf8(body.subspan(statusPrefixBytes + pathSize, detailSize))}
+                : DiagnosticError{};
         }
 
         if (m_portReady.load() && !m_configPending && m_appliedRestoreIntent == m_restoreIntent) {
@@ -665,6 +717,10 @@ namespace DiffScopeBridge {
         const std::lock_guard lock(m_audioMutex);
         m_audio = std::move(port);
         m_portReady.store(true);
+        {
+            const std::lock_guard statusLock(m_statusMutex);
+            m_status.audioFormat = AudioFormat{format.rate, maxFrames};
+        }
         return true;
     }
 
@@ -676,6 +732,10 @@ namespace DiffScopeBridge {
         m_offlineIssued = false;
         ++m_offlineCycle;
         m_serverFormat = {};
+        {
+            const std::lock_guard lock(m_statusMutex);
+            m_status.audioFormat.reset();
+        }
         notifyAudio();
         const std::lock_guard lock(m_audioMutex);
         m_audio.reset();
@@ -696,21 +756,29 @@ namespace DiffScopeBridge {
             if (!m_persistencePending && Clock::now() >= m_nextRestore) {
                 const auto packet = cachedState();
                 const auto intent = m_restoreIntent;
+                const ProjectOperation operation{ControlOpcode::RestoreState};
                 if (!packet || packet->size() > m_stateLimit) {
                     m_appliedRestoreIntent = intent;
-                    setError(ControlErrorCode::StateTooLarge);
+                    recordProjectResult(projectResult(operation, ControlErrorCode::StateTooLarge), true);
                 } else {
                     m_persistencePending = true;
+                    {
+                        const std::lock_guard lock(m_statusMutex);
+                        m_status.pendingProjectOperation = operation;
+                    }
                     m_generation.store(BridgeNoAudioGeneration);
                     m_offline.store(Offline::Idle);
                     m_offlineIssued = false;
                     ++m_offlineCycle;
-                    send(ControlOpcode::RestoreState, *packet, [this, intent](Reply reply) {
+                    send(ControlOpcode::RestoreState, *packet, [this, intent, operation](Reply reply) {
                         m_persistencePending = false;
-                        if (reply.error == ControlErrorCode::Busy)
+                        if (reply.error == ControlErrorCode::Busy) {
                             m_nextRestore = Clock::now() + heartbeatInterval;
-                        else if (m_connection)
-                            m_appliedRestoreIntent = intent;
+                        } else {
+                            if (m_connection)
+                                m_appliedRestoreIntent = intent;
+                            recordProjectResult(projectResult(operation, reply.error, std::move(reply.detail)), true);
+                        }
                         notifyAudio();
                     });
                 }
@@ -738,11 +806,12 @@ namespace DiffScopeBridge {
             send(ControlOpcode::ConfigureAudio, body, [this, format](Reply reply) {
                 m_configPending = false;
                 m_serverFormat = format;
-                if (m_connection && format == m_requestedFormat &&
-                    (reply.error != ControlErrorCode::None || !installAudioPort(reply.body, format))) {
-                    if (reply.error == ControlErrorCode::None)
-                        setError(ControlErrorCode::AudioUnavailable);
-                    m_offline.store(Offline::Failed);
+                if (m_connection && format == m_requestedFormat) {
+                    if (reply.error == ControlErrorCode::None && !installAudioPort(reply.body, format))
+                        reply.error = ControlErrorCode::AudioUnavailable;
+                    setAudioError({reply.error, std::move(reply.detail)});
+                    if (reply.error != ControlErrorCode::None)
+                        m_offline.store(Offline::Failed);
                 }
                 notifyAudio();
             });
@@ -770,16 +839,21 @@ namespace DiffScopeBridge {
         const auto offline = m_wantsOffline.load();
         if (offline != m_offlineIssued) {
             m_offlineIssued = offline;
+            setAudioError({});
             const auto cycle = ++m_offlineCycle;
             m_generation.store(BridgeNoAudioGeneration);
             m_offline.store(offline ? Offline::Preparing : Offline::Idle);
             send(offline ? ControlOpcode::BeginOffline : ControlOpcode::EndOffline, {}, [this, offline, cycle](Reply reply) {
                 if (cycle != m_offlineCycle)
                     return;
-                if (offline)
-                    m_offline.store(reply.error == ControlErrorCode::None && reply.body.size() == sizeof(AudioGenerationReplyV1) &&
-                                        readField<std::uint32_t>(reply.body, offsetof(AudioGenerationReplyV1, generation)) != BridgeNoAudioGeneration
-                                        ? Offline::Ready : Offline::Failed);
+                if (offline) {
+                    if (reply.error == ControlErrorCode::None &&
+                        (reply.body.size() != sizeof(AudioGenerationReplyV1) ||
+                         readField<std::uint32_t>(reply.body, offsetof(AudioGenerationReplyV1, generation)) == BridgeNoAudioGeneration))
+                        reply.error = ControlErrorCode::PreparationFailed;
+                    setAudioError({reply.error, std::move(reply.detail)});
+                    m_offline.store(reply.error == ControlErrorCode::None ? Offline::Ready : Offline::Failed);
+                }
                 notifyAudio();
             });
         }

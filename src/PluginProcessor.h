@@ -1,6 +1,10 @@
 #ifndef DIFFSCOPE_BRIDGE_PLUGINPROCESSOR_H
 #define DIFFSCOPE_BRIDGE_PLUGINPROCESSOR_H
 
+#include <atomic>
+#include <cstdint>
+#include <optional>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <BridgeClient.h>
@@ -31,9 +35,11 @@ namespace DiffScopeBridge {
         void setStateInformation(const void *data, int sizeInBytes) override;
 
         BridgeClient &bridgeClient();
+        std::optional<std::uint32_t> enabledOutputs() const;
 
     private:
         BridgeClient m_bridge;
+        std::atomic<int> m_enabledOutputs{-1};
         double m_sampleRate{};
     };
 

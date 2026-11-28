@@ -15,6 +15,7 @@ namespace DiffScopeBridge {
         constexpr int channelsPerTrack = 2;
         constexpr int outputBusCount = BridgeMaxAudioChannels / channelsPerTrack;
         static_assert(BridgeMaxAudioChannels % channelsPerTrack == 0);
+        static_assert(outputBusCount <= std::numeric_limits<int>::digits);
 
     }
 
@@ -46,10 +47,12 @@ namespace DiffScopeBridge {
 
     void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
         m_sampleRate = sampleRate;
+        m_enabledOutputs.store(-1, std::memory_order_relaxed);
         m_bridge.prepare(sampleRate, samplesPerBlock);
     }
 
     void PluginProcessor::releaseResources() {
+        m_enabledOutputs.store(-1, std::memory_order_relaxed);
         m_bridge.release();
     }
 
@@ -69,13 +72,16 @@ namespace DiffScopeBridge {
             return;
 
         std::array<float *, BridgeMaxAudioChannels> outputs{};
+        int enabledOutputs = 0;
         for (int bus = 0; bus < outputBusCount; ++bus) {
             if (!getBus(false, bus)->isEnabled())
                 continue;
+            enabledOutputs |= 1 << bus;
             const auto firstChannel = getChannelIndexInProcessBlockBuffer(false, bus, 0);
             for (int channel = 0; channel < channelsPerTrack; ++channel)
                 outputs[bus * channelsPerTrack + channel] = buffer.getWritePointer(firstChannel + channel);
         }
+        m_enabledOutputs.store(enabledOutputs, std::memory_order_relaxed);
 
         auto host = HostTransportState::Unknown;
         std::optional<std::int64_t> frame;
@@ -131,6 +137,13 @@ namespace DiffScopeBridge {
 
     BridgeClient &PluginProcessor::bridgeClient() {
         return m_bridge;
+    }
+
+    std::optional<std::uint32_t> PluginProcessor::enabledOutputs() const {
+        const auto outputs = m_enabledOutputs.load(std::memory_order_relaxed);
+        if (outputs < 0)
+            return std::nullopt;
+        return static_cast<std::uint32_t>(outputs);
     }
 
 }

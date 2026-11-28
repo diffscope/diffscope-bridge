@@ -33,11 +33,11 @@ namespace DiffScopeBridge {
 
         const char *audioText(AudioPortState state) {
             switch (state) {
-                case AudioPortState::Unconfigured: return "Unconfigured";
-                case AudioPortState::Idle: return "Idle";
-                case AudioPortState::RealtimeReady: return "Realtime";
+                case AudioPortState::Unconfigured: return "Waiting for audio configuration";
+                case AudioPortState::Idle: return "Waiting for render session";
+                case AudioPortState::RealtimeReady: return "Realtime ready";
                 case AudioPortState::OfflinePreparing: return "Preparing offline render";
-                case AudioPortState::OfflineReady: return "Offline";
+                case AudioPortState::OfflineReady: return "Offline render ready";
             }
             return "Unknown";
         }
@@ -46,7 +46,7 @@ namespace DiffScopeBridge {
             switch (state) {
                 case ProjectLoadState::Ready: return "Ready";
                 case ProjectLoadState::Loading: return "Loading";
-                case ProjectLoadState::LoadFailed: return "Loading failed";
+                case ProjectLoadState::LoadFailed: return "Load failed";
             }
             return "Unknown";
         }
@@ -61,7 +61,7 @@ namespace DiffScopeBridge {
 
         const char *errorText(ControlErrorCode error) {
             switch (error) {
-                case ControlErrorCode::None: return "No error";
+                case ControlErrorCode::None: return "";
                 case ControlErrorCode::InvalidRequest: return "Invalid request";
                 case ControlErrorCode::Incompatible: return "Incompatible protocol or audio format";
                 case ControlErrorCode::Busy: return "DiffScope is busy";
@@ -76,42 +76,161 @@ namespace DiffScopeBridge {
                 case ControlErrorCode::WriteFailed: return "Could not save the project";
                 case ControlErrorCode::PreparationFailed: return "Could not prepare the offline render";
                 case ControlErrorCode::SourceUnavailable: return "An audio source is unavailable";
-                case ControlErrorCode::Cancelled: return "Operation cancelled";
-                case ControlErrorCode::AudioUnavailable: return "Audio connection unavailable";
+                case ControlErrorCode::Cancelled: return "Operation canceled";
+                case ControlErrorCode::AudioUnavailable: return "Could not open the audio connection";
             }
             return "Unknown error";
         }
 
+        const char *operationText(const BridgeClient::ProjectOperation &operation) {
+            if (operation.action) {
+                switch (*operation.action) {
+                    case ProjectAction::LinkFile: return "Link External File";
+                    case ProjectAction::ImportToHost: return "Import into Host";
+                    case ProjectAction::SaveToFile: return "Save to External File";
+                    case ProjectAction::StoreInHost: return "Save to Host";
+                }
+            }
+            return operation.opcode == ControlOpcode::SaveState ? "Send Project State to DAW" : "Restore Project from DAW";
+        }
+
+        const char *operationResultText(const BridgeClient::ProjectResult &result) {
+            using Outcome = BridgeClient::ProjectResult::Outcome;
+            switch (result.outcome) {
+                case Outcome::Succeeded:
+                    return result.operation.opcode == ControlOpcode::SaveState ? "Current state returned" : "Succeeded";
+                case Outcome::Failed: return "Failed";
+                case Outcome::Canceled: return "Canceled";
+                case Outcome::CachedState: return "Cached state returned";
+                case Outcome::NoState: return "No state returned";
+            }
+            return "Unknown";
+        }
+
+        const char *transportText(const BridgeClient::Status &status) {
+            if (!status.audioRequested)
+                return "Waiting for DAW audio";
+            if (status.wantsOffline)
+                return status.hasPosition ? "DAW offline render" : "DAW offline render, position unavailable";
+            if (status.host == HostTransportState::Unknown)
+                return "DAW transport unavailable";
+            if (status.host == HostTransportState::Playing && !status.hasPosition)
+                return "DAW playing, position unavailable";
+            if (!status.hostAcknowledged)
+                return status.host == HostTransportState::Playing
+                    ? "DAW playing, waiting for transport sync" : "DAW stopped, waiting for transport sync";
+            if (status.host == HostTransportState::Playing)
+                return "DAW playing";
+            if (status.audioFormat && status.audio == AudioPortState::RealtimeReady)
+                return "DAW stopped, DiffScope playback available";
+            return "DAW stopped";
+        }
+
+        juce::String diagnosticsText(const BridgeClient::Status &status, const BridgeClient &client,
+                                     std::optional<std::uint32_t> outputs) {
+            juce::StringArray lines;
+            if (status.connection == BridgeClient::ConnectionState::Connected) {
+                juce::String project = juce::String("Project: ") + projectText(status.project);
+                const bool external = status.storage == BridgeStateKind::ExternalFile;
+                project += external ? " - Linked to external file" : " - Stored in DAW project";
+                lines.add(project);
+                if (external && status.externalPath.isNotEmpty())
+                    lines.add("File: " + status.externalPath);
+
+                const auto &audioError = status.audioError.code != ControlErrorCode::None ? status.audioError : status.serverAudioError;
+                juce::String audio = "Audio: ";
+                if (audioError.code != ControlErrorCode::None) {
+                    audio += errorText(audioError.code);
+                } else if (!status.audioRequested) {
+                    audio += "Waiting for DAW audio";
+                } else if (!status.audioFormat) {
+                    audio += "Waiting for audio connection";
+                } else {
+                    audio += audioText(status.audio);
+                }
+                if (status.audioRequested && status.audioFormat) {
+                    audio += " - " + juce::String(status.audioFormat->sampleRate, 0) + " Hz";
+                    audio += " - up to " + juce::String(status.audioFormat->maxFrames) + " frames per transfer";
+                }
+                lines.add(audio);
+                if (audioError.detail.isNotEmpty())
+                    lines.add(audioError.detail);
+                lines.add(juce::String("Transport: ") + transportText(status));
+            } else {
+                lines.add("Project: Unavailable");
+                lines.add("Audio: Unavailable");
+            }
+
+            if (outputs) {
+                juce::StringArray tracks;
+                for (unsigned bus = 0; bus < BridgeMaxAudioChannels / 2; ++bus) {
+                    if ((*outputs & (std::uint32_t{1} << bus)) != 0)
+                        tracks.add("Track " + juce::String(bus + 1));
+                }
+                lines.add(tracks.isEmpty() ? juce::String("Enabled outputs: None") : "Enabled outputs: " + tracks.joinIntoString(", "));
+            }
+            lines.add("Audio counters (this instance): Deadline misses: " + juce::String(client.missedDeadlines()) +
+                      " - Transfer failures: " + juce::String(client.audioTransferErrors()));
+            if (status.connection == BridgeClient::ConnectionState::Connected)
+                lines.add(status.windowVisible ? "DiffScope window: Reported visible" : "DiffScope window: Reported hidden");
+
+            if (status.pendingProjectOperation) {
+                lines.add(juce::String("Project operation: ") + operationText(*status.pendingProjectOperation) + " - In progress");
+            } else if (const auto &result = status.lastProjectOperation) {
+                lines.add(juce::String("Last project operation: ") + operationText(result->operation) + " - " + operationResultText(*result));
+                using Outcome = BridgeClient::ProjectResult::Outcome;
+                if (result->outcome != Outcome::Canceled && result->error.code != ControlErrorCode::None)
+                    lines.add(errorText(result->error.code));
+                if (result->error.detail.isNotEmpty())
+                    lines.add(result->error.detail);
+            }
+            return lines.joinIntoString("\n");
+        }
+
+    }
+
+    PluginEditor::VisibilityWatcher::VisibilityWatcher(PluginEditor &editor)
+        : ComponentMovementWatcher(&editor), m_editor(editor) {
+    }
+
+    void PluginEditor::VisibilityWatcher::componentPeerChanged() {
+        m_editor.updateEditorVisibility();
+    }
+
+    void PluginEditor::VisibilityWatcher::componentVisibilityChanged() {
+        m_editor.updateEditorVisibility();
     }
 
     PluginEditor::PluginEditor(PluginProcessor &processor)
-        : AudioProcessorEditor(processor), m_processor(processor) {
-        const std::array<juce::Component *, 14> controls{
-            &m_connection, &m_project, &m_audio, &m_window, &m_path, &m_error, &m_storage,
+        : AudioProcessorEditor(processor), m_processor(processor), m_visibilityWatcher(*this) {
+        const std::array<juce::Component *, 8> controls{
+            &m_diagnosticsText,
             &m_reveal, &m_linkFile, &m_importToHost, &m_saveToFile, &m_storeInHost,
             &m_statusText, &m_diagnostics
         };
         for (auto *control : controls)
             addAndMakeVisible(control);
 
-        const std::array<juce::Label *, 7> diagnosticLabels{
-            &m_connection, &m_project, &m_audio, &m_window, &m_path, &m_storage, &m_error
-        };
-        for (auto *label : diagnosticLabels) {
-            label->setColour(juce::Label::textColourId, EditorStyle::foregroundPrimaryColor);
-            label->setFont(EditorStyle::font(14.0f));
-            label->setJustificationType(juce::Justification::centredLeft);
-            label->setVisible(false);
-        }
+        m_diagnosticsText.setTitle("Diagnostics");
+        m_diagnosticsText.setMultiLine(true);
+        m_diagnosticsText.setReadOnly(true);
+        m_diagnosticsText.setCaretVisible(false);
+        m_diagnosticsText.setScrollbarsShown(true);
+        m_diagnosticsText.setColour(juce::TextEditor::textColourId, EditorStyle::foregroundPrimaryColor);
+        m_diagnosticsText.setColour(juce::TextEditor::backgroundColourId, EditorStyle::backgroundPrimaryColor);
+        m_diagnosticsText.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        m_diagnosticsText.setColour(juce::TextEditor::focusedOutlineColourId, EditorStyle::borderColor);
+        m_diagnosticsText.setFont(EditorStyle::font(14.0f));
+        m_diagnosticsText.setVisible(false);
 
         m_statusText.setColour(juce::Label::textColourId, EditorStyle::foregroundSecondaryColor);
         m_statusText.setFont(EditorStyle::font(14.0f));
         m_statusText.setJustificationType(juce::Justification::centredLeft);
 
         m_linkFile.setTooltip("Link an external project file to this instance.");
-        m_importToHost.setTooltip("Import the project into the host document.");
-        m_saveToFile.setTooltip("Save the project to an external file.");
-        m_storeInHost.setTooltip("Save the project into the host document.");
+        m_importToHost.setTooltip("Import an external project file into the host storage.");
+        m_saveToFile.setTooltip("Save current project to an external file.");
+        m_storeInHost.setTooltip("Save current project into the host storage.");
 
         m_reveal.onClick = [this] { m_processor.bridgeClient().revealProject(); };
         m_linkFile.onClick = [this] { m_processor.bridgeClient().projectAction(ProjectAction::LinkFile); };
@@ -179,12 +298,7 @@ namespace DiffScopeBridge {
 
         auto content = area.reduced(contentMargin);
         if (m_diagnosticsOpen) {
-            const std::array<juce::Label *, 6> labels{
-                &m_connection, &m_project, &m_audio, &m_window, &m_path, &m_storage
-            };
-            for (auto *label : labels)
-                label->setBounds(content.removeFromTop(24));
-            m_error.setBounds(content.removeFromTop(80));
+            m_diagnosticsText.setBounds(content);
         } else {
             auto logoArea = content.removeFromTop(logoHeight);
             m_logoBounds = {};
@@ -211,14 +325,6 @@ namespace DiffScopeBridge {
         }
     }
 
-    void PluginEditor::visibilityChanged() {
-        updateEditorVisibility();
-    }
-
-    void PluginEditor::parentHierarchyChanged() {
-        updateEditorVisibility();
-    }
-
     void PluginEditor::updateEditorVisibility() {
         const auto showing = isShowing();
         if (showing != m_showing) {
@@ -233,11 +339,7 @@ namespace DiffScopeBridge {
         m_diagnosticsOpen = open;
         m_diagnostics.setButtonText(open ? "Close" : "Diagnostics");
 
-        const std::array<juce::Label *, 7> diagnosticLabels{
-            &m_connection, &m_project, &m_audio, &m_window, &m_path, &m_storage, &m_error
-        };
-        for (auto *label : diagnosticLabels)
-            label->setVisible(open);
+        m_diagnosticsText.setVisible(open);
 
         const std::array<juce::Component *, 5> projectControls{
             &m_reveal, &m_linkFile, &m_importToHost, &m_saveToFile, &m_storeInHost
@@ -254,14 +356,8 @@ namespace DiffScopeBridge {
         const auto &client = m_processor.bridgeClient();
         const auto status = client.status();
         const auto connected = status.connection == BridgeClient::ConnectionState::Connected;
-        m_connection.setText(juce::String("Connection: ") + connectionText(status.connection), juce::dontSendNotification);
-        m_project.setText(juce::String("Project: ") + projectText(status.project), juce::dontSendNotification);
-        m_audio.setText(juce::String("Audio: ") + audioText(status.audio) +
-                            "   Late blocks: " + juce::String(client.missedDeadlines()) +
-                            "   Audio errors: " + juce::String(client.audioTransferErrors()), juce::dontSendNotification);
-        m_window.setText(status.windowVisible ? "DiffScope window visible" : "DiffScope window hidden", juce::dontSendNotification);
-        m_path.setText(status.externalPath, juce::dontSendNotification);
-        m_error.setText(juce::String(errorText(status.error)) + (status.detail.isEmpty() ? juce::String() : ". " + status.detail), juce::dontSendNotification);
+        if (m_diagnosticsOpen)
+            m_diagnosticsText.setText(diagnosticsText(status, client, m_processor.enabledOutputs()), false);
         m_statusText.setText(connectionText(status.connection), juce::dontSendNotification);
 
         const auto statusColour = status.connection == BridgeClient::ConnectionState::Connected ? EditorStyle::accentColor
@@ -282,8 +378,8 @@ namespace DiffScopeBridge {
             m_observedProjectActionRevision = status.projectActionRevision;
         }
         const bool external = status.storage == BridgeStateKind::ExternalFile;
-        m_storage.setText(external ? "Storage: External file" : "Storage: Host project", juce::dontSendNotification);
-        const bool canChangeProject = connected && !status.projectActionPending && status.project != ProjectLoadState::Loading &&
+        const bool projectActionPending = status.pendingProjectOperation && status.pendingProjectOperation->opcode == ControlOpcode::ProjectAction;
+        const bool canChangeProject = connected && !projectActionPending && status.project != ProjectLoadState::Loading &&
             status.audio != AudioPortState::OfflinePreparing && status.audio != AudioPortState::OfflineReady;
         m_linkFile.setEnabled(canChangeProject);
         m_importToHost.setEnabled(canChangeProject);
