@@ -1,6 +1,7 @@
 #ifndef DIFFSCOPE_BRIDGE_CONTROLSTREAM_H
 #define DIFFSCOPE_BRIDGE_CONTROLSTREAM_H
 
+#include <cstdint>
 #include <functional>
 #include <utility>
 
@@ -23,6 +24,7 @@ namespace DiffScopeBridge {
         explicit ControlStream(boost::asio::io_context &io);
         void connect(ConnectHandler handler);
         void close();
+        std::uint32_t serverProcessId();
 
         template <typename Handler>
         void read(boost::asio::mutable_buffer buffer, Handler handler) {

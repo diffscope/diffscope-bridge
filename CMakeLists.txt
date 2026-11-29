@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.22)
 
 project(DiffScopeBridge VERSION 0.1.0 LANGUAGES C CXX)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 option(APPLICATION_CONFIGURE_INSTALLER "Configure the installer" OFF)
 
 find_package(JUCE 7.0.12 EXACT CONFIG REQUIRED)

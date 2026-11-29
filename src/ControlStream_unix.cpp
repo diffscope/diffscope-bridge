@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <string>
+#include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -52,6 +53,19 @@ namespace DiffScopeBridge {
     void ControlStream::close() {
         Error ignored;
         m_stream.close(ignored);
+    }
+
+    std::uint32_t ControlStream::serverProcessId() {
+#ifdef __APPLE__
+        pid_t peerProcessId{};
+        socklen_t size = sizeof(peerProcessId);
+        if (getsockopt(m_stream.native_handle(), SOL_LOCAL, LOCAL_PEERPID, &peerProcessId, &size) != 0 ||
+            size != sizeof(peerProcessId) || peerProcessId <= 0)
+            return 0;
+        return static_cast<std::uint32_t>(peerProcessId);
+#else
+        return 0;
+#endif
     }
 
 }

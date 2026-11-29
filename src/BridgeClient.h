@@ -82,6 +82,7 @@ namespace DiffScopeBridge {
         void process(std::span<float *const, BridgeMaxAudioChannels> outputs, int frames, double rate, HostTransportState host,
                      std::optional<std::int64_t> position, bool offline, Clock::time_point start);
         void setEditorVisible(bool visible);
+        /** Requests activation from the editor thread so the host can yield activation first. */
         void revealProject();
         void projectAction(ProjectAction action);
         void getState(juce::MemoryBlock &destination);
@@ -136,6 +137,7 @@ namespace DiffScopeBridge {
         Format m_requestedFormat;
         Format m_serverFormat;
         std::uint32_t m_stateLimit = maximumStateBytes;
+        std::atomic<std::uint32_t> m_serverProcessId{};
         std::uint64_t m_restoreIntent{};
         std::uint64_t m_appliedRestoreIntent{};
         std::uint64_t m_offlineCycle{};

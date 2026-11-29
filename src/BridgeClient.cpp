@@ -14,13 +14,14 @@
 
 #include <AudioPort.h>
 #include <ControlStream.h>
+#include <WindowActivation.h>
 
 namespace DiffScopeBridge {
 
     namespace {
 
         constexpr auto heartbeatInterval = std::chrono::seconds(1);
-        constexpr auto connectionLease = std::chrono::seconds(5);
+        constexpr auto connectionLease = std::chrono::seconds(30);
         constexpr auto controlUpdateInterval = std::chrono::milliseconds(2);
         constexpr std::size_t transferChunkSize = 64 * 1024;
         constexpr std::size_t statusPrefixBytes = offsetof(StatusEventV1, text);
@@ -196,6 +197,7 @@ namespace DiffScopeBridge {
                 }
                 connection->attached = true;
                 connection->nextPing = Clock::now() + heartbeatInterval;
+                m_serverProcessId.store(connection->stream.serverProcessId());
                 {
                     const std::lock_guard lock(m_statusMutex);
                     m_status.connection = ConnectionState::Connected;
@@ -211,6 +213,7 @@ namespace DiffScopeBridge {
         if (m_connection != connection)
             return;
         m_connection.reset();
+        m_serverProcessId.store(0);
         m_online.store(false);
         resetAudioPort();
         connection->stream.close();
@@ -489,8 +492,12 @@ namespace DiffScopeBridge {
     }
 
     void BridgeClient::revealProject() {
-        boost::asio::post(m_io, [this] {
-            if (m_connection && m_connection->attached && !m_stopping)
+        const auto processId = m_serverProcessId.load();
+        if (processId != 0)
+            yieldWindowActivation(processId);
+        boost::asio::post(m_io, [this, processId] {
+            if (m_connection && m_connection->attached && !m_stopping &&
+                (processId == 0 || processId == m_serverProcessId.load()))
                 send(ControlOpcode::RevealProject);
         });
     }

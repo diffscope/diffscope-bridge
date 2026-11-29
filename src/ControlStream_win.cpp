@@ -31,4 +31,11 @@ namespace DiffScopeBridge {
         m_stream.close(ignored);
     }
 
+    std::uint32_t ControlStream::serverProcessId() {
+        ULONG pipeServerProcessId{};
+        if (!GetNamedPipeServerProcessId(m_stream.native_handle(), &pipeServerProcessId))
+            return 0;
+        return pipeServerProcessId;
+    }
+
 }

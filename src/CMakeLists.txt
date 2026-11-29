@@ -23,13 +23,21 @@ target_sources(DiffScopeBridge PRIVATE
     EditorStyle.cpp EditorStyle.h
     PluginEditor.cpp PluginEditor.h
     PluginProcessor.cpp PluginProcessor.h
+    WindowActivation.h
 )
 
 if(WIN32)
-    target_sources(DiffScopeBridge PRIVATE ControlStream_win.cpp)
+    target_sources(DiffScopeBridge PRIVATE ControlStream_win.cpp WindowActivation_win.cpp)
     target_compile_definitions(DiffScopeBridge PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(DiffScopeBridge PRIVATE user32)
 else()
     target_sources(DiffScopeBridge PRIVATE ControlStream_unix.cpp)
+    if(APPLE)
+        find_library(DIFFSCOPE_BRIDGE_APPKIT AppKit REQUIRED)
+        target_sources(DiffScopeBridge PRIVATE WindowActivation_mac.mm)
+        target_link_libraries(DiffScopeBridge PRIVATE "${DIFFSCOPE_BRIDGE_APPKIT}")
+        set_target_properties(DiffScopeBridge PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+    endif()
 endif()
 
 target_include_directories(DiffScopeBridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
