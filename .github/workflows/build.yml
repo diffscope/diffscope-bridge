@@ -21,6 +21,24 @@ on:
         required: false
         type: boolean
         default: true
+      sign_macos:
+        type: boolean
+        default: false
+    secrets:
+      MACOS_APPLICATION_P12_BASE64:
+        required: false
+      MACOS_APPLICATION_P12_PASSWORD:
+        required: false
+      MACOS_INSTALLER_P12_BASE64:
+        required: false
+      MACOS_INSTALLER_P12_PASSWORD:
+        required: false
+      MACOS_NOTARY_KEY:
+        required: false
+      MACOS_NOTARY_KEY_ID:
+        required: false
+      MACOS_NOTARY_ISSUER_ID:
+        required: false
     outputs:
       semver:
         value: ${{ jobs.Prepare.outputs.semver }}
@@ -182,8 +200,19 @@ jobs:
           overwrite: true
           compression-level: 0
 
+      - name: Sign macOS plugins
+        id: sign_macos_plugins
+        if: runner.os == 'macOS' && inputs.sign_macos
+        uses: diffscope/catalogs/actions/macos-distribution@main
+        with:
+          operation: sign
+          path: ${{ env.INSTALL_DIR }}
+          certificate-base64: ${{ secrets.MACOS_APPLICATION_P12_BASE64 }}
+          certificate-password: ${{ secrets.MACOS_APPLICATION_P12_PASSWORD }}
+
       - name: Apply ad hoc signatures to macOS plugin bundles
-        if: runner.os == 'macOS'
+        id: ad_hoc_macos_plugins
+        if: ${{ !cancelled() && runner.os == 'macOS' && ((success() && !inputs.sign_macos) || steps.sign_macos_plugins.outcome == 'failure') }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           codesign --force --sign - (Join-Path $env:INSTALL_DIR 'VST3/DiffScope Bridge.vst3')
@@ -210,15 +239,41 @@ jobs:
           compression-level: 0
 
       - name: Create package installer (macOS)
-        if: runner.os == 'macOS'
-        run: cmake -P (Join-Path $env:BUILD_DIR 'dist/installer/macos/CreatePackage.cmake')
+        id: pack_macos_installer
+        if: ${{ !cancelled() && (steps.sign_macos_plugins.outcome == 'success' || steps.ad_hoc_macos_plugins.outcome == 'success') }}
+        env:
+          INSTALLER_FILE_BASE: ${{ steps.build.outputs.archive_base }}_installer
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -P (Join-Path $env:BUILD_DIR 'dist/installer/macos/CreatePackage.cmake')
+          $path = Join-Path $env:BUILD_DIR "dist/$env:INSTALLER_FILE_BASE.pkg"
+          "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Sign macOS installer
+        if: runner.os == 'macOS' && inputs.sign_macos
+        uses: diffscope/catalogs/actions/macos-distribution@main
+        with:
+          operation: sign
+          path: ${{ steps.pack_macos_installer.outputs.path }}
+          certificate-base64: ${{ secrets.MACOS_INSTALLER_P12_BASE64 }}
+          certificate-password: ${{ secrets.MACOS_INSTALLER_P12_PASSWORD }}
+
+      - name: Notarize macOS installer
+        if: runner.os == 'macOS' && inputs.sign_macos
+        uses: diffscope/catalogs/actions/macos-distribution@main
+        with:
+          operation: notarize
+          path: ${{ steps.pack_macos_installer.outputs.path }}
+          notary-key: ${{ secrets.MACOS_NOTARY_KEY }}
+          notary-key-id: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          notary-issuer-id: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
 
       - name: Upload installer (macOS)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && steps.pack_macos_installer.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.build.outputs.archive_base }}_installer.pkg
-          path: ${{ env.BUILD_DIR }}/dist/${{ steps.build.outputs.archive_base }}_installer.pkg
+          name: ${{ job.status == 'failure' && format('{0}_installer_signing_failed.pkg', steps.build.outputs.archive_base) || format('{0}_installer.pkg', steps.build.outputs.archive_base) }}
+          path: ${{ steps.pack_macos_installer.outputs.path }}
           if-no-files-found: error
           overwrite: true
           compression-level: 0
