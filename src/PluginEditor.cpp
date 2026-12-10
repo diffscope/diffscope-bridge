@@ -129,6 +129,7 @@ namespace DiffScopeBridge {
         juce::String diagnosticsText(const BridgeClient::Status &status, const BridgeClient &client,
                                      std::optional<std::uint32_t> outputs) {
             juce::StringArray lines;
+            lines.add("Version: " DIFFSCOPE_BRIDGE_SEMVER);
             if (status.connection == BridgeClient::ConnectionState::Connected) {
                 juce::String project = juce::String("Project: ") + projectText(status.project);
                 const bool external = status.storage == BridgeStateKind::ExternalFile;

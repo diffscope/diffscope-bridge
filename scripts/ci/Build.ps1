@@ -28,6 +28,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 $sourceDir = Join-Path $PSScriptRoot '../..'
 $configureOptions = @(
+    "-DAPPLICATION_SEMVER:STRING=$Semver"
     '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
     "-DCMAKE_TOOLCHAIN_FILE=$ToolchainFile"
     "-DVCPKG_INSTALLED_DIR=$InstalledDir"
@@ -37,7 +38,7 @@ $configureOptions = @(
     "-DCMAKE_INSTALL_PREFIX=$InstallDir"
 )
 if ($IsWindows -or $IsMacOS) {
-    $configureOptions += '-DAPPLICATION_CONFIGURE_INSTALLER=ON', "-DAPPLICATION_SEMVER=$Semver",
+    $configureOptions += '-DAPPLICATION_CONFIGURE_INSTALLER=ON',
         "-DAPPLICATION_INSTALLER_FILE_BASE=$InstallerFileBase"
 }
 if ($IsWindows) {

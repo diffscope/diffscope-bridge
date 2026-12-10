@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.22)
 
 project(DiffScopeBridge VERSION 0.1.0 LANGUAGES C CXX)
 
+if(NOT DEFINED APPLICATION_SEMVER)
+    set(APPLICATION_SEMVER "${PROJECT_VERSION}")
+endif()
+
 if(APPLE)
     enable_language(OBJCXX)
 endif()

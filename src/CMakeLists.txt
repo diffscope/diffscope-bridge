@@ -26,6 +26,10 @@ target_sources(DiffScopeBridge PRIVATE
     WindowActivation.h
 )
 
+set_property(SOURCE PluginEditor.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "DIFFSCOPE_BRIDGE_SEMVER=\"${APPLICATION_SEMVER}\""
+)
+
 if(WIN32)
     target_sources(DiffScopeBridge PRIVATE ControlStream_win.cpp WindowActivation_win.cpp)
     target_compile_definitions(DiffScopeBridge PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
