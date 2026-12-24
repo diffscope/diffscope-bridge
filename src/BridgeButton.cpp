@@ -33,7 +33,8 @@ namespace DiffScopeBridge {
         g.drawRoundedRectangle(bounds.reduced(m_visualFocus ? 1.0f : 0.5f), EditorStyle::buttonRadius,
                                m_visualFocus ? 2.0f : 1.0f);
 
-        auto foreground = EditorStyle::foregroundPrimaryColor;
+        auto foreground = m_style == Style::Accent ? EditorStyle::accentForegroundColor
+                                                   : EditorStyle::foregroundPrimaryColor;
         if (!isEnabled())
             foreground = foreground.withMultipliedAlpha(0.5f);
         else if (shouldDrawButtonAsDown)

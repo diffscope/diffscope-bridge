@@ -20,6 +20,7 @@ namespace DiffScopeBridge {
         static constexpr float iconSpacing = 4.0f;
 
         inline static const juce::Colour accentColor{0xff5566ff};
+        inline static const juce::Colour accentForegroundColor{0xfffcfcfc};
         inline static const juce::Colour errorColor{0xffcc4455};
         inline static const juce::Colour buttonColor{0xff333437};
         inline static const juce::Colour borderColor{0xff4a4b4c};
